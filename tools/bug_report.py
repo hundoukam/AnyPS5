@@ -4,6 +4,7 @@ import getpass
 import json
 import os
 import platform
+from ipaddress import AddressValueError, IPv6Address
 from pathlib import Path
 import re
 import socket
@@ -13,6 +14,8 @@ import zipfile
 from performance_compare import unique_json_object
 
 
+IPV6_CANDIDATE = re.compile(r"(?<!\w)(?:[0-9a-fA-F]{0,4}:){2,8}[0-9a-fA-F]{0,4}"
+                            r"(?:\.[0-9]{1,3}){0,3}(?:%[\w-]+(?:\.[\w-]+)*)?(?![\w:])")
 IPV4_OCTET = r"(?!25[6-9]|2[6-9][0-9]|[3-9][0-9]{2})\d{1,3}"
 IPV4 = re.compile(rf"\b(?:{IPV4_OCTET}\.){{3}}{IPV4_OCTET}\b")
 
@@ -26,6 +29,7 @@ def redact(text, *, home, user, host):
             text = re.sub(pattern + r"(?![\w-]|\.+[\w-])", "~", text, flags=re.IGNORECASE)
         elif home.rstrip("/"):
             text = re.sub(re.escape(home.rstrip("/")) + r"(?![\w-]|\.+[\w-])", "~", text)
+    text = IPV6_CANDIDATE.sub(redact_ipv6, text)
     if user and len(user) >= 2:
         text = re.sub(r"(?<![\w-])" + re.escape(user) + r"(?![\w-])", "<user>", text,
                       flags=re.IGNORECASE if windows_home else 0)
@@ -34,6 +38,14 @@ def redact(text, *, home, user, host):
         if len(name) >= 2:
             text = re.sub(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", "<host>", text, flags=re.IGNORECASE)
     return IPV4.sub("<ip>", text)
+
+
+def redact_ipv6(match):
+    try:
+        IPv6Address(match[0])
+    except AddressValueError:
+        return match[0]
+    return "<ip>"
 
 
 def redact_report(value, identity):
@@ -63,7 +75,7 @@ host.txt                  operating system, machine and Python version
 README.txt                this file
 
 Redacted: the home directory (as ~), the user and host names (as <user> and <host>),
-and IPv4 addresses (as <ip>). Nothing else is changed. Check the files before you
+and IPv4 and IPv6 addresses (as <ip>). Nothing else is changed. Check the files before you
 attach the bundle to a public report.
 """
 

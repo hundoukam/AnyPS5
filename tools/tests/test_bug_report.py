@@ -216,6 +216,19 @@ class BundleTests(unittest.TestCase):
         _, names = self.bundle(log=self.root / "absent.log", input_config=None)
         self.assertEqual(names, ["README.txt", "anyps5-report.json", "host.txt"])
 
+    def test_ipv6_endpoints_are_redacted_in_report_log_and_settings(self):
+        self.report.write_text(json.dumps({"peer": "2001:0DB8:0000:0000:0001:0000:0000:002A"}), encoding="utf-8")
+        self.log.write_text("peer https://[fe80::1234%eth0]:8443/path, source ::ffff:192.0.2.44. peer:2001:db8::1234\n"
+                            "clock 13:24:12 mac 00:11:22:33:44:55 symbol Foo::Bar invalid 2001:::4\n", encoding="utf-8")
+        out = self.root / "v6.zip"
+        bug_report.make_bundle(self.report, out, log=self.log, environ={"ANYPS5_DNS_OVERRIDE": "example=2001:db8::/32"}, **self.identity)
+        with zipfile.ZipFile(out) as bundle:
+            self.assertEqual(json.loads(bundle.read("anyps5-report.json")), {"peer": "<ip>"})
+            self.assertEqual(bundle.read("anyps5.log"),
+                             b"peer https://[<ip>]:8443/path, source <ip>. peer:<ip>\n"
+                             b"clock 13:24:12 mac 00:11:22:33:44:55 symbol Foo::Bar invalid 2001:::4\n")
+            self.assertEqual(bundle.read("anyps5-settings.txt"), b"ANYPS5_DNS_OVERRIDE=example=<ip>/32\n")
+
     def test_log_keeps_driver_versions_and_redacts_ipv4_endpoints(self):
         self.log.write_text(
             "[gpu]\ndriver_version: 621.14.0.0\ndriver_version: 580.95.5.1\n"

@@ -781,7 +781,7 @@ ANYPS5_LOG_FILE=run.log ./app.elf
 
 - Varsayılan olarak `./anyps5-report.json` dosyasını, `ANYPS5_LOG_FILE`'ın adlandırdığı günlüğü ve `ANYPS5_INPUT_CONFIG`'in adlandırdığı girdi eşlemesini (veya `./anyps5-input.ini`) okur ve `bug-report.zip` yazar. Başka dosyalar seçmek için `--report`, `--log`, `--input-config` ve `--out` kullanın.
 - Rapor bir oyunu adlandırıyorsa, araç paylaşılan eşlemenin yanında, paylaşılan dosya olmasa bile `anyps5-input.<TITLEID>.ini` dosyasını arar. Paket, o oyunun geçersiz kılmalarını `anyps5-input-profile.ini` olarak içerir.
-- Karartma, ev dizininizi `~` ile, kullanıcı ve ana bilgisayar adlarınızı `<user>` ve `<host>` ile ve IPv4 adreslerini `<ip>` ile değiştirir. Yalnızca tam sözcükleri eşleştirir, bu yüzden başka bir sözcüğün içindeki bir kullanıcı adı değiştirilmez. Bir oyuna yazılan ad, adınızı içeren bir dosya adı ya da bir IPv6 adresi gibi diğer kişisel bilgileri bilmez; eklemeden önce paketi açın ve kontrol edin.
+- Karartma, ev dizininizi `~` ile, kullanıcı ve ana bilgisayar adlarınızı `<user>` ve `<host>` ile ve IPv4 ve IPv6 adreslerini `<ip>` ile değiştirir. Yalnızca tam sözcükleri eşleştirir, bu yüzden başka bir sözcüğün içindeki bir kullanıcı adı değiştirilmez. Bir oyuna yazılan ad veya adınızı içeren bir dosya adı gibi diğer kişisel bilgileri bilmez. Eklemeden önce paketi açın ve kontrol edin.
 - Eksik bir günlük ya da girdi eşlemesi paketin dışında bırakılır. Çalıştırma raporu geçerli bir JSON olmalıdır. Var olan bir paketin üzerine hiçbir zaman yazılmaz: komut 1 durumuyla çıkar ve dosyayı adlandırır.
 
 ### Kumanda durum paneli
