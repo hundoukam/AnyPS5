@@ -27,23 +27,25 @@ export const defaults = {
 };
 
 export function actionsForInput(search, bindings) {
-    let query = search.trim().toLowerCase().replace(/^(key|mouse|wheel|pad)\s*:\s*/u, '$1:');
-    if (!query) return new Set();
+    const text = search.trim().toLowerCase();
+    if (!text) return new Set();
+    const turboPrefix = /^turbo(?:[ \t]+|$)/u.exec(text);
+    let query = text.slice(turboPrefix?.[0].length ?? 0).replace(/^(key|mouse|wheel|pad)\s*:\s*/u, '$1:');
     if (query.startsWith('pad:')) {
         const chord = canonicalChord(query.slice(4));
         if (chord === undefined) return new Set();
         query = `pad:${chord.toLowerCase()}`;
     }
     const keyboardQuery = `key:${query}`;
+    const matches = source => {
+        const input = source.toLowerCase();
+        return input === query || input === keyboardQuery;
+    };
     return new Set(actions.filter(action => {
         const custom = bindings.filter(binding => binding.action === action);
-        const sources = custom.length
-            ? custom.filter(binding => binding.value).map(({type, value}) => `${type}:${value}`)
-            : defaults[action];
-        return sources.some(source => {
-            const input = source.toLowerCase();
-            return input === query || input === keyboardQuery;
-        });
+        if (!custom.length) return !turboPrefix && defaults[action].some(matches);
+        return custom.some(({type, value, mode}) =>
+            value && (!turboPrefix || mode === 'TURBO') && (!query || matches(`${type}:${value}`)));
     }));
 }
 

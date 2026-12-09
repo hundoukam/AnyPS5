@@ -44,6 +44,16 @@ test('search accepts the same spacing as INI input sources', () => {
     assert.deepEqual(actionsForInput('Keypad :', entries), new Set(['Cross']));
 });
 
+test('search distinguishes turbo sources from held and built-in bindings', () => {
+    const {entries, errors} = parseIni('Cross = TURBO KEY:F\nCircle = KEY:F\nL2 = TURBO MOUSE:Right\n');
+    assert.deepEqual(errors, []);
+    assert.deepEqual(actionsForInput('TURBO KEY:F', entries), new Set(['Cross']));
+    assert.deepEqual(actionsForInput('turbo\tMouse : Right', entries), new Set(['L2']));
+    assert.deepEqual(actionsForInput('turbo', entries), new Set(['Cross', 'L2']));
+    assert.deepEqual(actionsForInput('F', entries), new Set(['Cross', 'Circle', 'RightStickLeft']));
+    assert.deepEqual(actionsForInput('TURBO KEY:F7', entries), new Set());
+});
+
 test('search uses configured alternatives in place of built-ins', () => {
     const {entries} = parseIni('Square = KEY:J\nCross = KEY:Return\nCross = MOUSE:Left\nScreenshot = PAD:L1+R1\n');
     assert.deepEqual(actionsForInput('j', entries), new Set(['Square']));
