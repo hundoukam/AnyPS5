@@ -104,7 +104,8 @@ def gpu_write_waits_per_present(record):
 
 
 def submit_causes(rates):
-    return [name for name in SUBMIT_CAUSES if any(rate and rate.get(name) for rate in rates)]
+    active = {name for rate in rates if rate for name, value in rate.items() if name != "total" and value}
+    return [name for name in SUBMIT_CAUSES if name in active] + sorted(active.difference(SUBMIT_CAUSES))
 
 
 def submit_wait_text(record):

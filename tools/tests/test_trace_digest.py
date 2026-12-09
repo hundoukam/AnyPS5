@@ -640,6 +640,14 @@ class TraceDigestTests(unittest.TestCase):
         self.assertIn("| # | submits per present | label_deadline | other | GPU-write waits per present | GPU-write wait ms per present |", text)
         self.assertIn("| 1 | 3.0 | 2.0 | 1.0 | - | - |", text)
 
+    def test_interval_table_includes_additional_submit_causes(self):
+        first = interval_line(0.0, 30.0, 20.0, 5.0, submits_per_present={"upload": 2.0, "guest_wait": 1.0, "unused": 0.0, "total": 3.0})
+        second = interval_line(30.0, 60.0, 20.0, 5.0, submits_per_present={"copy|queue": 4.0, "total": 4.0})
+        text = trace_digest.markdown_intervals(trace_digest.digest_intervals([first, second]))
+        self.assertIn("| # | submits per present | guest_wait | copy&#124;queue | upload | GPU-write waits per present | GPU-write wait ms per present |", text)
+        self.assertIn("| 1 | 3.0 | 1.0 | 0.0 | 2.0 | - | - |", text)
+        self.assertIn("| 2 | 4.0 | 0.0 | 4.0 | 0.0 | - | - |", text)
+
     def test_window_digest_prints_submits_and_gpu_write_waits(self):
         events = [{"name": "thread_name", "ph": "M", "tid": 1, "args": {"name": "worker"}},
                   {"name": "present", "ph": "i", "ts": 0, "args": {"present": 1}},
