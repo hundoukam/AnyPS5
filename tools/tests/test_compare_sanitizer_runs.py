@@ -203,10 +203,10 @@ class ComparisonTests(unittest.TestCase):
 
     def test_real_sanitizer_report_outputs_compare_end_to_end(self):
         known = self.root / "known.txt"
-        known.write_text("tracked address tracked issue\n", encoding="utf-8")
+        known.write_text("tracked address tracked issue\nlisted address existing issue\n", encoding="utf-8")
         paths = []
         runs = (("baseline", {"fixed": "fail", "new": "run", "tracked": "fail"}),
-                ("current", {"fixed": "run", "new": "fail", "tracked": "notrun"}))
+                ("current", {"fixed": "run", "new": "fail", "tracked": "notrun", "listed": "fail"}))
         for name, outcomes in runs:
             suite = ET.Element("testsuite")
             for test, status in outcomes.items():
@@ -232,6 +232,9 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(data["new_unexpected"][1]["known_reason"], "tracked issue")
         self.assertEqual([item["name"] for item in data["recovered"]], ["fixed"])
         self.assertIn("heap-buffer-overflow", data["recovered"][0]["report"])
+        rendered = self.cli(*paths)
+        self.assertEqual(rendered.returncode, 1, rendered.stderr)
+        self.assertIn(r"| listed | absent | failed | existing issue | SUMMARY: AddressSanitizer: heap\-buffer\-overflow |", rendered.stdout)
 
 
 if __name__ == "__main__":

@@ -100,11 +100,11 @@ def markdown(comparison):
     for key, label in GROUPS:
         if not comparison[key]:
             continue
-        lines += [f"#### {label}", "", "| Test | Before | After | Details |", "| - | - | - | - |"]
+        lines += [f"#### {label}", "", "| Test | Before | After | Known reason | Report |", "| - | - | - | - | - |"]
         for test in comparison[key]:
-            details = test["known_reason"] if test["known_reason"] is not None else test["report"] or ""
-            lines.append("| " + " | ".join(cell(value) for value in (test["name"], test["before"] or "absent",
-                                                                   test["after"] or "absent", details)) + " |")
+            values = (test["name"], test["before"] or "absent", test["after"] or "absent",
+                      test["known_reason"] or "", test["report"] or "")
+            lines.append("| " + " | ".join(cell(value) for value in values) + " |")
         lines += [""]
     return "\n".join(lines)
 
