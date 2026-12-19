@@ -118,6 +118,36 @@ class NamesLookupTests(NamesLookupFixture):
         self.assertEqual(found, {"done": [4], "untouched": [], "helper_nid_no_patch": [], "test_only": []})
         self.assertEqual(pr_overlap.probe(pr)[1][0], set())
 
+    def test_lookups_read_the_internal_diff_whatever_the_diff_configuration(self):
+        path = "core/libs/prx/libSceExample/Export.cpp"
+        base = run("rev-parse", "refs/pr/base")
+        added = commit_on_base(base, "add an export", {
+            path: BASE_SOURCE + "int APS5_VABI added_nid_postfix(int value) { return value; }\n",
+        })
+        edited = commit_on_base(base, "edit the first and third lines", {
+            path: BASE_SOURCE.replace("{ return value; }", "{ return value + 2; }", 1).replace("return 0;", "return 2;"),
+        })
+        run("update-ref", "refs/pr/4", added)
+        run("update-ref", "refs/pr/5", edited)
+        prs = {**self.prs, 4: {"ref": "refs/pr/4", "sha": added, "author": "author4", "title": "add", "depends": set()},
+               5: {"ref": "refs/pr/5", "sha": edited, "author": "author5", "title": "edit", "depends": set()}}
+        lookup = lambda: (
+            pr_overlap.pull_requests_with(["pending", "added", "done"], prs, 2),
+            pr_overlap.probe(prs[4])[1][0],
+            pr_overlap.hunks({"tree": "refs/pr/5"}, path),
+        )
+        expected = lookup()
+        self.assertEqual(expected, ({"pending": [1], "added": [4], "done": [5]}, {"added"}, [(1, 1), (3, 3)]))
+        external = Path(self.tmp.name, "external-diff")
+        write(external, "#!/bin/sh\necho external\n")
+        external.chmod(0o755)
+        write(Path(self.tmp.name, ".git", "info", "attributes"), "*.cpp diff=upper\n")
+        for key, value in (("diff.external", str(external)), ("diff.upper.textconv", "tr a-z A-Z <"),
+                           ("diff.upper.binary", "true"), ("diff.interHunkContext", "10"), ("color.diff", "always")):
+            run("config", key, value)
+        with patch.dict(os.environ, {"GIT_DIFF_OPTS": "--unified=3"}):
+            self.assertEqual(lookup(), expected)
+
     def test_global_edit_after_an_export_does_not_report_the_export(self):
         path = "core/libs/prx/libSceExample/Export.cpp"
         source = "int APS5_VABI done(int value) {\n    return value;\n}\n\nint setting = 0;\n"

@@ -28,6 +28,8 @@ PLAIN_DEPENDS = re.compile(r'Depends on[ \t]+(#\d+\b(?:(?:[ \t]*,[ \t]*(?:and[ \
 CLOSING = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
 CLOSES = re.compile(rf"(?<![\w-]){CLOSING}:?[ \t]+#(\d+)\b", re.IGNORECASE)
 FIXES = re.compile(rf"(?<![\w-])Fixes:[ \t]*((?:{CLOSING}[ \t]+)?#\d+\b(?:(?:[ \t]*,[ \t]*(?:and[ \t]+)?|[ \t]+and[ \t]+)(?:{CLOSING}[ \t]+)?#\d+\b)*)", re.IGNORECASE)
+PATCH_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "--text", "--inter-hunk-context=0",
+                 "--src-prefix=a/", "--dst-prefix=b/")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))?", re.M)
 HUNK_CONTEXT = re.compile(r"^@@ [^@\n]*@@[ \t]*(.*)$", re.M)
 CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
@@ -98,6 +100,7 @@ def git(*args):
         ["git", "-c", "core.quotePath=false", *GIT_CONFIG, *args],
         cwd=root,
         capture_output=True,
+        env={name: value for name, value in os.environ.items() if name != "GIT_DIFF_OPTS"},
     )
     result.stdout = result.stdout.decode("utf-8", errors="replace")
     result.stderr = result.stderr.decode("utf-8", errors="replace")
@@ -595,7 +598,7 @@ def production_source(path):
 
 
 def export_diffs(old, new):
-    diff = git("diff", "--find-renames", "-l1000", "-U0", "--no-color", old, new, "--", *EXPORT_PATHS)
+    diff = git("diff", *PATCH_OPTIONS, "--find-renames", "-l1000", "-U0", old, new, "--", *EXPORT_PATHS)
     source, in_hunk, relocated = None, False, set()
     for line in diff.split("\n"):
         line = line.removesuffix("\r")
@@ -611,7 +614,7 @@ def export_diffs(old, new):
                 relocated.update(path for path in (source, destination) if library_for_path(path) and production_source(path))
     identity_diff = diff
     if relocated:
-        identity_diff += "\n" + git("diff", "--no-renames", "-U0", "--no-color", old, new, "--",
+        identity_diff += "\n" + git("diff", *PATCH_OPTIONS, "--no-renames", "-U0", old, new, "--",
                                     *(f":(literal){path}" for path in sorted(relocated)), *EXPORT_PATHS[1:])
     return diff, identity_diff
 
@@ -950,7 +953,7 @@ def scan_all(prs, jobs, *others, use_cache=True):
 
 
 def hunks(pr, path):
-    diff = git("diff", "-U0", "--no-color", BASE_REF, pr["tree"], "--", path)
+    diff = git("diff", *PATCH_OPTIONS, "-U0", BASE_REF, pr["tree"], "--", path)
     found = []
     for start, count in HUNK.findall(diff):
         start = max(int(start), 1)
@@ -1261,7 +1264,7 @@ def body_exports(pr, files, names):
     found = set()
     for path in paths:
         ranges = [(int(start), int(count or 1)) for start, count in HUNK.findall(
-            git("diff", "-U0", "--no-color", "--no-renames", base, pr["ref"], "--", path))]
+            git("diff", *PATCH_OPTIONS, "-U0", "--no-renames", base, pr["ref"], "--", path))]
         if not ranges:
             continue
         source = git("show", f"{base}:{path}")

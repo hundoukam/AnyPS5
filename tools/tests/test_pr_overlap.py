@@ -228,7 +228,7 @@ class ClashDiffReadTests(unittest.TestCase):
 
         def fake_git(*args):
             calls.append(args)
-            return diffs[args[4]]
+            return diffs[args[args.index("--") - 1]]
 
         with patch.object(pr_overlap, "git", side_effect=fake_git):
             self.assertEqual(pr_overlap.clashes(a, b, "f.cpp"), [(1, 2)])
