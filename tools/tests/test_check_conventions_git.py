@@ -68,6 +68,33 @@ class GitHistoryTests(unittest.TestCase):
             self.assertIn("Commit subject is not Conventional Commits", stale.stdout + stale.stderr)
 
 
+    def sign(self, repo):
+        commit = subprocess.run(["git", "-C", str(repo), "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+        header, _, message = commit.partition(b"\n\n")
+        signature = b"gpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lH\n -----END SSH SIGNATURE-----\n"
+        signed = subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"],
+                                input=header + b"\n" + signature + b"\n" + message, capture_output=True, check=True).stdout
+        self.git(repo, "update-ref", "HEAD", signed.decode("ascii").strip())
+
+    def test_signatures_the_log_shows_are_not_read_as_commits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.git(repo, "init", "-q")
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "build: add the base")
+            self.git(repo, "tag", "base")
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "fix(tools): add signed work")
+            self.sign(repo)
+            self.git(repo, "config", "log.showSignature", "true")
+            result = self.check(repo, "--base", "base")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "a subject the rules reject")
+            self.sign(repo)
+            result = self.check(repo, "--base", "base")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            findings = [line for line in result.stdout.splitlines() if "Commit subject is not Conventional Commits:" in line]
+            self.assertEqual(len(findings), 1, result.stdout + result.stderr)
+            self.assertIn("a subject the rules reject", findings[0])
+
     def test_shallow_boundary_merge_is_not_reported_as_a_regular_commit(self):
         with tempfile.TemporaryDirectory() as directory:
             origin = Path(directory) / "origin"

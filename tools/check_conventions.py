@@ -728,7 +728,7 @@ class Check:
                     self.report("ci-gate", path, number, name)
 
     def commits(self):
-        for line in filter(None, git("log", "--no-merges", "--format=%H %h %s", f"{self.base}..{self.head}").split("\n")):
+        for line in filter(None, git("log", "--no-merges", "--no-show-signature", "--format=%H %h %s", f"{self.base}..{self.head}").split("\n")):
             commit, short, subject = line.split(" ", 2)
             if CONVENTIONAL.match(subject):
                 continue

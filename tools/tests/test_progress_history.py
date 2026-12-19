@@ -227,6 +227,24 @@ class HistoryDateWindowTests(unittest.TestCase):
                 self.assertEqual(len(progress_history.collect("HEAD", root / "cache")), 3)
                 self.assertEqual(progress_history.collect("HEAD", since="2027-01-01"), [])
 
+    def test_signatures_the_log_shows_are_not_read_as_commits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            for day, name in (("2026-01-01", "A"), ("2026-01-02", "B")):
+                commit(root, day, name, f"int APS5_VABI {name}() {{ return 0; }}\n")
+                header, _, message = subprocess.run(["git", "-C", directory, "cat-file", "commit", "HEAD"],
+                                                    capture_output=True, check=True).stdout.partition(b"\n\n")
+                signature = b"gpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lH\n -----END SSH SIGNATURE-----\n"
+                signed = subprocess.run(["git", "-C", directory, "hash-object", "-t", "commit", "-w", "--stdin"],
+                                        input=header + b"\n" + signature + b"\n" + message, capture_output=True, check=True).stdout
+                subprocess.run(["git", "-C", directory, "update-ref", "HEAD", signed.decode("ascii").strip()], check=True)
+            with patch.multiple(progress, ROOT=root, PRX=root / "core/libs/prx", OPCODES=root / OPCODES):
+                expected = progress_history.daily_commits("HEAD")
+                self.assertEqual([day for day, _ in expected], ["2026-01-01", "2026-01-02"])
+                subprocess.run(["git", "-C", directory, "config", "log.showSignature", "true"], check=True)
+                self.assertEqual(progress_history.daily_commits("HEAD"), expected)
+
     def test_invalid_cli_bounds(self):
         for options in (("--since", "20260201"), ("--until", "2026-02-30"), ("--since", "2026-02-02", "--until", "2026-02-01")):
             with self.subTest(options=options), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
