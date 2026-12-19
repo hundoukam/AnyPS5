@@ -78,7 +78,7 @@ std::optional<std::vector<std::uint8_t>> registerAddress(const std::uint8_t* byt
     return address;
 }
 
-void patchAccess(std::vector<PeSection>& sections, const TlsAccess& access, const std::uint32_t target) {
+void patchAccess(std::vector<PeSection>& sections, const TlsAccess& access, const std::uint32_t target, const std::vector<std::uint8_t>& source, const std::vector<std::uint32_t>& relocated) {
     for (auto& section : sections) {
         if (access.Rva < section.Rva || access.Rva - section.Rva >= section.Data.size())
             continue;
@@ -87,6 +87,10 @@ void patchAccess(std::vector<PeSection>& sections, const TlsAccess& access, cons
             throw Domain::RelinkerException("TLS instruction is shorter than a jump", access.Rva);
         if (access.Length > section.Data.size() - offset)
             throw Domain::RelinkerException("TLS instruction crosses a PE section boundary", access.Rva);
+        const auto relocation = std::lower_bound(relocated.begin(), relocated.end(), access.Rva > 7 ? access.Rva - 7 : 0);
+        if ((relocation != relocated.end() && *relocation < access.Rva + access.Length)
+            || !std::equal(section.Data.begin() + offset, section.Data.begin() + offset + static_cast<std::ptrdiff_t>(access.Length), source.begin() + static_cast<std::ptrdiff_t>(access.FileOffset)))
+            throw Domain::RelinkerException("TLS rewrite would move or overwrite relocated bytes", access.FileOffset);
         WindowsStubEmitter jump(access.Rva);
         jump.Rip({0xe9}, target);
         const auto bytes = jump.TakeBytes();
@@ -113,7 +117,7 @@ void trapInstruction(std::vector<PeSection>& sections, const std::uint32_t rva, 
 
 }
 
-PeDirectory WindowsTlsBuilder::Build(const std::vector<std::uint8_t>& source, const std::vector<Domain::ProgramHeader>& headers, const WindowsLoadImage& image, std::vector<PeSection>& sections, std::vector<std::uint32_t>& relocations, std::uint32_t& nextRva, WindowsTlsLayout* tlsLayout, const std::function<void(std::uint64_t, std::uint64_t)>& progress, const std::function<void(std::string_view)>& message, const bool functionSymbolRoots) const {
+PeDirectory WindowsTlsBuilder::Build(const std::vector<std::uint8_t>& source, const std::vector<Domain::ProgramHeader>& headers, const WindowsLoadImage& image, std::vector<PeSection>& sections, std::vector<std::uint32_t>& relocations, const std::vector<std::uint32_t>& boundSlots, std::uint32_t& nextRva, WindowsTlsLayout* tlsLayout, const std::function<void(std::uint64_t, std::uint64_t)>& progress, const std::function<void(std::string_view)>& message, const bool functionSymbolRoots) const {
     const auto report = [&](std::uint64_t completed) { if (progress) progress(completed, 10000); };
     const Domain::ProgramHeader* tls = nullptr;
     const Codegen::X64InstructionDecoder decoder;
@@ -291,6 +295,9 @@ PeDirectory WindowsTlsBuilder::Build(const std::vector<std::uint8_t>& source, co
     code.PatchBranch(skipCallback, code.GetRva());
     code.Emit({0xc3});
 
+    std::vector<std::uint32_t> relocated(relocations.begin(), relocations.end());
+    relocated.insert(relocated.end(), boundSlots.begin(), boundSlots.end());
+    std::sort(relocated.begin(), relocated.end());
     std::uint64_t patched = 0;
     for (const auto& access : accesses) {
         if (patched % 256 == 0) report(9000 + 900 * patched / accesses.size());
@@ -298,7 +305,7 @@ PeDirectory WindowsTlsBuilder::Build(const std::vector<std::uint8_t>& source, co
         const auto target = std::upper_bound(branchTargets.begin(), branchTargets.end(), access.Rva);
         if (target != branchTargets.end() && *target < access.Rva + access.Length)
             throw Domain::RelinkerException("Branch enters a guest TLS instruction", *target);
-        patchAccess(sections, access, code.GetRva());
+        patchAccess(sections, access, code.GetRva(), source, relocated);
         code.Emit({0x48, 0x8d, 0x64, 0x24, 0x80});
         if (!access.Address.empty()) {
             if (access.AluOpcode != 0 && access.Register == 0) {

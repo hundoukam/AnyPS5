@@ -63,6 +63,49 @@ def static_tls_getter(alignment, memory_size):
     return image
 
 
+def moved_access_guest(kind, slot, symbol):
+    image = module_with_symbol(True)
+    struct.pack_into("<Q", image, 24, 0)
+    strings = b"\0tls_value\0shared#A#B\0other#C#D\0"
+    image[0x800:0x800 + len(strings)] = strings
+    struct.pack_into("<IBBHQQ", image, 0x898, 1, 0x06, 0, 1, 0, 8)
+    code = bytes.fromhex("31 c0 64 48 8b 00 48 b9") + bytes(8) + bytes.fromhex("48 89 c8 c3")
+    struct.pack_into("<IBBHQQ", image, 0x8b0, 11, 0x12, 0, 1, 0x1000, len(code))
+    struct.pack_into("<IBBHQQ", image, 0x8c8, 22, 0x12, 0, 0, 0, 0)
+    image[0x400:0x400 + len(code)] = code
+    struct.pack_into("<IIIIIII", image, 0x840, 1, 4, 2, 0, 0, 0, 0)
+    struct.pack_into("<QQq", image, 0x900, slot, (symbol << 32) | kind, 0x1000 if kind == 8 else 0)
+    tags = [(5, 0x2200), (10, len(strings)), (6, 0x2280), (11, 24),
+            (4, 0x2240), (7, 0x2300), (8, 24), (9, 24)]
+    dynamic(image, 0x600, 176, tags)
+    struct.pack_into("<I", image, 64 + 4, 7)
+    struct.pack_into("<H", image, 56, 4)
+    struct.pack_into("<IIQQQQQQ", image, 232, 7, 4, 0x980, 0x2380, 0x2380, 8, 16, 8)
+    return image
+
+
+def check_moved_relocations(relinker, work):
+    for name, kind, slot, symbol, accepted in (("outside", 16, 0x2320, 0, True),
+                                               ("relative", 8, 0x1008, 0, False),
+                                               ("tpoff", 18, 0x1008, 1, False),
+                                               ("dtpmod", 16, 0x1008, 0, False),
+                                               ("import", 1, 0x1008, 3, False)):
+        case = work / f"moved-{name}"
+        modules = case / "prx"
+        modules.mkdir(parents=True)
+        (modules / "tls.prx").write_bytes(moved_access_guest(kind, slot, symbol))
+        source = case / "input.elf"
+        source.write_bytes(executable("tls.prx"))
+        result = subprocess.run([str(relinker), "--windows", str(source), str(case / "output.exe")],
+                                capture_output=True, text=True, timeout=20)
+        if accepted:
+            assert result.returncode == 0, (name, result.stdout, result.stderr)
+        else:
+            assert result.returncode == 2, (name, result.returncode, result.stdout, result.stderr)
+            assert "TLS rewrite would move or overwrite relocated bytes (offset 0x402)" in result.stdout + result.stderr, (
+                name, result.stdout, result.stderr)
+
+
 def check_static_tls(relinker, work):
     for alignment, memory_size in ((0, 8), (1, 8), (8, 8), (8, 16), (16, 16), (32, 8)):
         case = work / f"static-tls-{alignment}-{memory_size}"
@@ -115,6 +158,7 @@ def main():
             kernel32.FreeLibrary(second_base)
             assert first != second, (first, second)
         check_static_tls(relinker, case)
+        check_moved_relocations(relinker, case)
     print("Guest TLS integration tests passed")
 
 

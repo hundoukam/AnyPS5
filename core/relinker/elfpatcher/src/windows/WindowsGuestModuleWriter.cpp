@@ -77,8 +77,13 @@ std::vector<std::uint8_t> GuestModuleWriter::WriteWindows(const Relinker::GuestI
     auto nextRva = image.GetEndRva();
     std::array<PeDirectory, 16> directories{};
     WindowsTlsLayout tlsLayout;
+    std::vector<std::uint32_t> boundSlots;
+    for (const auto& [target, rva] : tlsModules)
+        boundSlots.push_back(rva);
+    for (const auto& import : runtime.Imports)
+        boundSlots.push_back(import.TargetRva);
     try {
-        directories[9] = WindowsTlsBuilder().Build(guest.Bytes, guest.Headers, image, sections, relocations, nextRva, &tlsLayout, {}, message, guest.FunctionSymbolRoots);
+        directories[9] = WindowsTlsBuilder().Build(guest.Bytes, guest.Headers, image, sections, relocations, boundSlots, nextRva, &tlsLayout, {}, message, guest.FunctionSymbolRoots);
     } catch (Domain::RelinkerException& error) {
         if (error.InputPath.empty()) error.InputPath = Io::Utf8Path(guest.SourcePath);
         throw;

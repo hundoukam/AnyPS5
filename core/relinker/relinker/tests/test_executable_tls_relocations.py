@@ -94,6 +94,12 @@ def tls_get_addr_image(relocations):
     return data
 
 
+def writable_code(data):
+    """The image with its code segment writable, so relocations of any type may target its instructions."""
+    struct.pack_into("<I", data, 64 + 4, 7)
+    return data
+
+
 def relink(relinker, directory, name, data, *flags):
     source = Path(directory) / (name + ".elf")
     output = Path(directory) / (name + ".out")
@@ -509,6 +515,24 @@ def main():
 
         result, output = relink(relinker, directory, "linux-empty-tls-import", image([(0x1000, TPOFF64, IMPORTED, 0)], tls_memsz=0))
         assert result.returncode == 0 and output.exists(), (result.stdout, result.stderr)
+
+        short_access = bytes.fromhex("31 c0 64 48 8b 00 48 b9") + bytes(8) + bytes.fromhex("48 89 c8 c3")
+        for name, data, accepted in (
+                ("windows-moved-unrelocated", image([(0x1000, 8, NULL, 0x1100)]), True),
+                ("windows-moved-relative", image([(0x208, 8, NULL, 0x1100)]), False),
+                ("windows-relative-before-access", image([(0x1fa, 8, NULL, 0x1100)]), True),
+                ("windows-relative-into-access", image([(0x1fb, 8, NULL, 0x1100)]), False),
+                ("windows-writable-moved-unrelocated", writable_code(image([(0x1000, DTPMOD64, NULL, 0)])), True),
+                ("windows-writable-moved-tpoff", writable_code(image([(0x208, TPOFF64, NULL, 4)])), False),
+                ("windows-writable-moved-dtpmod", writable_code(image([(0x208, DTPMOD64, NULL, 0)])), False),
+                ("windows-writable-moved-import", writable_code(needing(image([(0x208, GLOB_DAT, FUNCTION, 0)], symbol_bytes=120))), False)):
+            data[0x4200:0x4200 + len(short_access)] = short_access
+            result, output = relink(relinker, directory, name, data, "--windows")
+            if accepted:
+                assert result.returncode == 0 and output.exists(), (name, result.returncode, result.stderr)
+            else:
+                assert result.returncode == 2 and "TLS rewrite would move or overwrite relocated bytes (offset 0x4202)" in result.stderr, (name, result.returncode, result.stderr)
+                assert not output.exists(), name
     print("Executable TLS relocation test passed")
 
 
