@@ -248,6 +248,21 @@ RelinkResult RelinkerPipeline::Relink() {
             throw RelinkerException(std::string(name) + " is outside PT_SCE_DYNLIBDATA", offset);
     };
 
+    auto loadFileBytesAt = [&](const std::int64_t sysvTag) -> std::optional<ByteCount> {
+        if (!hasTag(sysvTag)) return std::nullopt;
+        const VirtualAddress address = getTagValue(sysvTag);
+        for (const auto& ph : programHeaders)
+            if (ph.Type == PT_LOAD && address >= ph.MappedAddress && address - ph.MappedAddress < ph.FileSize)
+                return ph.FileSize - (address - ph.MappedAddress);
+        return std::nullopt;
+    };
+
+    auto validateLoadTableRange = [&](const std::int64_t sysvTag, const ByteCount size, const char* name) {
+        const auto available = loadFileBytesAt(sysvTag);
+        if (available && size > *available)
+            throw RelinkerException(std::string(name) + " extends past the file data of its PT_LOAD segment", getTagValue(sysvTag));
+    };
+
     const bool hasPltRelocations = hasTag(DT_OS_PLTRELSZ) || hasTag(DT_PLTRELSZ)
         || hasTag(DT_OS_PLTREL) || hasTag(DT_PLTREL)
         || hasTag(DT_OS_JMPREL) || hasTag(DT_JMPREL);
@@ -451,6 +466,12 @@ RelinkResult RelinkerPipeline::Relink() {
     if (dynRelaOffset > raw.size() || dynRelaSize > raw.size() - dynRelaOffset)
         throw RelinkerException("Relocation table is out of bounds", dynRelaOffset);
 
+    validateLoadTableRange(DT_STRTAB, dynStrTabSize, "Dynamic string table");
+    if (hasPltRelocations) validateLoadTableRange(DT_JMPREL, dynJmpRelSize, "Jump relocation table");
+    validateLoadTableRange(DT_RELA, dynRelaSize, "Relocation table");
+    if (dynSymTabSize) validateLoadTableRange(DT_SYMTAB, *dynSymTabSize, "Dynamic symbol table");
+    const std::optional<ByteCount> dynSymTabFileBytes = loadFileBytesAt(DT_SYMTAB);
+
     if (dynRelaSize != 0 && dynJmpRelSize != 0
         && dynRelaOffset < dynJmpRelOffset + dynJmpRelSize && dynJmpRelOffset < dynRelaOffset + dynRelaSize
         && dynRelaOffset % relaEntSize != dynJmpRelOffset % relaEntSize)
@@ -554,6 +575,8 @@ RelinkResult RelinkerPipeline::Relink() {
             if (off > *dynSymTabBound || symEntSize > *dynSymTabBound - off)
                 throw RelinkerException("Symbol table entry out of bounds", symOff);
         }
+        if (dynSymTabFileBytes && (off > *dynSymTabFileBytes || symEntSize > *dynSymTabFileBytes - off))
+            throw RelinkerException("Symbol table entry out of bounds", symOff);
         if (symIdx == 0 && std::any_of(raw.begin() + static_cast<std::ptrdiff_t>(symOff), raw.begin() + static_cast<std::ptrdiff_t>(symOff + symEntSize),
                                        [](const std::uint8_t byte) { return byte != 0; }))
             throw RelinkerException("Dynamic symbol table entry 0 is not a null symbol entry", symOff);
