@@ -12,7 +12,9 @@ from check_conventions import DEBT, DEBT_CHANGES, DEBT_DIR, DEBT_TARGET, debt_en
 
 ROOT = Path(__file__).resolve().parent.parent
 OPERATION = re.compile(r"## (add|change|remove) (.+)")
+SECTION_END = re.compile(r"#{1,3}[ \t]")
 ROW = re.compile(r"\| (?!-)(?!Name \|).*\|")
+SEPARATOR = re.compile(r"(?=.*\|)(?! {0,3}-[ \t]) {0,3}(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*")
 LIBRARY = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -74,15 +76,36 @@ def _parse_file(path, name, root, existing_files=None):
         raw_lines = operation.body
         body = "\n".join(raw_lines).strip("\n")
         operation.body = body
-        count = len(_spans_from_lines(body.split("\n"))) if body else 0
-        expected = {"add": count >= 1, "change": count == 1, "remove": count == 0}[operation.kind]
-        if not expected or (count and not body.startswith(("- ", "| "))):
+        body_lines = body.split("\n")
+        count = len(_spans_from_lines(body_lines)) if body else 0
+        table = operation.kind == "add" and any(_header(body_lines, index) for index in range(len(body_lines)))
+        expected = {"add": count >= 1 or table, "change": count == 1, "remove": count == 0}[operation.kind]
+        if not expected or ((count or table) and not body.startswith(("- ", "| "))):
             raise FoldError(f"{name}:{operation.line}: '{operation.kind}' takes {'one or more entries' if operation.kind == 'add' else 'one entry' if operation.kind == 'change' else 'no entry'}")
     return operations
 
 
 def parse(path, root):
     return _parse_file(path, path.relative_to(root).as_posix(), root)
+
+
+def _table_line(line):
+    return line.startswith("|") or SEPARATOR.fullmatch(line) is not None
+
+
+def _separator_near(lines, begin, end):
+    return any(SEPARATOR.fullmatch(line) for line in lines[begin:end + 2])
+
+
+def _header(lines, index):
+    return (lines[index].startswith("|") and index + 1 < len(lines) and SEPARATOR.fullmatch(lines[index + 1]) is not None
+            and not (index and _table_line(lines[index - 1])))
+
+
+def _row(lines, index):
+    line = lines[index]
+    return (line.startswith("| ") and ROW.fullmatch(line) is not None and not _header(lines, index)
+            and not (index and SEPARATOR.fullmatch(line) and _header(lines, index - 1)))
 
 
 def _spans_from_lines(lines):
@@ -105,7 +128,7 @@ def _spans_from_lines(lines):
                 found.append((start, start + len(entry_lines), "\n".join(entry_lines)))
                 start = None
                 entry_lines = None
-            if line.startswith("| ") and ROW.fullmatch(line):
+            if _row(lines, index):
                 found.append((index, index + 1, line))
         else:
             blanks.append(line)
@@ -181,7 +204,9 @@ def _has_following_continuation(lines, index):
 
 def _apply_state(lines, found, operation):
     if operation.kind == "add":
+        body_lines = operation.body.split("\n")
         row = operation.body.startswith("| ")
+        bare = row and not any(_header(body_lines, index) for index in range(len(body_lines)))
         gap = not row and spaced(found)
         heading = f"### {operation.target}"
         try:
@@ -194,16 +219,25 @@ def _apply_state(lines, found, operation):
             lines.append("")
         stop = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("#")), len(lines))
         inside = [span for span in found if start < span[0] < stop and span[2].startswith("| ") == row]
+        if bare and not inside:
+            inside = [(index, index + 1, lines[index]) for index in range(start + 1, stop) if _header(lines, index - 1)][-1:]
+        if bare and not inside:
+            end = next((index for index in range(stop, len(lines)) if SECTION_END.match(lines[index])), len(lines))
+            inside = [span for span in found if stop < span[0] < end and span[2].startswith("| ")]
+            if not inside:
+                raise FoldError(f"{operation.fragment}:{operation.line}: {heading} has no table row to add the row after")
+            if any(not all(_table_line(lines[index]) for index in range(previous[1], current[0])) for previous, current in zip(inside, inside[1:])):
+                raise FoldError(f"{operation.fragment}:{operation.line}: {heading} has no table row before its first sub-heading "
+                                "and rows in more than one table under its sub-headings")
         op_target = target(operation.body) if inside else None
         same = [span for span in inside if op_target in span[2] and target(span[2]) == op_target] if op_target else []
         at = (same or inside)[-1][1] if inside else start + 1
-        body_lines = operation.body.split("\n")
         new = space(body_lines) if gap else body_lines
         if not inside or gap:
             new = [""] + new
         lines[at:at] = new
         delta = len(new)
-        if _has_following_continuation(lines, at + delta):
+        if _has_following_continuation(lines, at + delta) or _separator_near(lines, at, at + delta):
             return lines, _spans_from_lines(lines)
         inserted = [(at + begin, at + end, entry) for begin, end, entry in _spans_from_lines(new)]
         insert_pos = bisect.bisect_left(found, (at, -1, ""))
@@ -220,7 +254,7 @@ def _apply_state(lines, found, operation):
         lines[begin:end] = replacement
         new_end = begin + len(replacement)
         delta = new_end - end
-        if _has_following_continuation(lines, new_end):
+        if _has_following_continuation(lines, new_end) or _separator_near(lines, begin, new_end):
             return lines, _spans_from_lines(lines)
         updated = [(begin + b, begin + e, entry) for b, e, entry in _spans_from_lines(replacement)]
         if delta:
@@ -233,7 +267,7 @@ def _apply_state(lines, found, operation):
         end += 1
     del lines[begin:end]
     delta = begin - end
-    if _has_following_continuation(lines, begin):
+    if _has_following_continuation(lines, begin) or _separator_near(lines, begin, begin):
         return lines, _spans_from_lines(lines)
     del found[index]
     for pos in range(index, len(found)):

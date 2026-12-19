@@ -62,6 +62,18 @@ class FoldTests(unittest.TestCase):
             code = debt_fold.main(["--root", str(self.root), *args])
         return code, stdout.getvalue(), stderr.getvalue()
 
+    def fold_alone_and_together(self, debt, first, second):
+        results = []
+        for together in (False, True):
+            self.write(DEBT, debt)
+            self.fragment("a", first)
+            if not together:
+                self.assertEqual(self.run_fold()[0], 0)
+            self.fragment("b", second)
+            code, _, stderr = self.run_fold()
+            results.append((code, stderr, None if code else self.debt()))
+        return results
+
     def test_two_fragments_add_to_one_section(self):
         self.fragment("a", f"# libSceExample\n\n## add Silent stubs\n\n- [sceExampleD]({LINK}) (libSceExample) - returns 0\n")
         self.fragment("b", f"# libSceExample\n\n## add Silent stubs\n\n- [sceExampleE]({LINK}) (libSceExample) - returns 1\n")
@@ -81,6 +93,176 @@ class FoldTests(unittest.TestCase):
         self.assertEqual(self.debt().split("\n")[4:7], [f"- [sceExampleC]({LINK}) (libSceExample) - unknown signature",
                                                         f"- [sceExampleG]({LINK}) (libSceExample) - unknown signature",
                                                         f"- [`sceExamplePending`]({inventory}) - NID `abc`"])
+
+    def test_add_puts_a_row_after_the_last_row_under_a_sub_heading(self):
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n- [Exports]({LINK}) - two unnamed exports\n\n"
+                         "#### Identity evidence\n\n| Name | NID |\n| --- | --- |\n| `A` | `aaa` |\n\n"
+                         f"- [Older NIDs]({LINK}) - unverified\n\n### Unknown function info\n\n"
+                         f"- [sceExampleC]({LINK}) (libSceExample) - unknown signature\n")
+        self.fragment("a", "# libSceExample\n\n## add Export inventory\n\n| `B` | `bbb` |\n")
+        self.fragment("b", f"# libSceExample\n\n## add Export inventory\n\n- [More exports]({LINK}) - one unnamed export\n")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt().split("\n")[2:16], [
+            "### Export inventory", "", f"- [Exports]({LINK}) - two unnamed exports", "", f"- [More exports]({LINK}) - one unnamed export", "",
+            "#### Identity evidence", "", "| Name | NID |", "| --- | --- |", "| `A` | `aaa` |", "| `B` | `bbb` |", "",
+            f"- [Older NIDs]({LINK}) - unverified"])
+
+    def test_add_refuses_a_row_for_a_section_without_a_table(self):
+        self.fragment("a", "# libSceExample\n\n## add Silent stubs\n\n| `B` | `bbb` |\n")
+        code, _, stderr = self.run_fold("--check")
+        self.assertNotEqual(code, 0)
+        self.assertIn("### Silent stubs has no table row to add the row after", stderr)
+
+    def test_add_puts_a_row_in_the_section_table_before_its_sub_headings(self):
+        evidence = "#### Identity evidence\n\n| Candidate spelling | NID |\n| --- | --- |\n| `C` | `ccc` |\n"
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n| `A` | `aaa` |\n\n{evidence}")
+        self.fragment("a", "# libSceExample\n\n## add Export inventory\n\n| `B` | `bbb` |\n")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), "# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n"
+                                      f"| `A` | `aaa` |\n| `B` | `bbb` |\n\n{evidence}")
+
+    def test_add_puts_a_row_in_the_section_table_not_under_a_sub_table_header(self):
+        evidence = "#### Identity evidence\n\n| Spelling | NID |\n| --- | --- |\n"
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n| `A` | `aaa` |\n\n{evidence}")
+        self.fragment("a", "# libSceExample\n\n## add Export inventory\n\n| `B` | `bbb` |\n")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), "# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n"
+                                      f"| `A` | `aaa` |\n| `B` | `bbb` |\n\n{evidence}")
+
+    def test_add_refuses_a_row_for_a_section_whose_table_has_only_a_header(self):
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n- [Exports]({LINK}) - two unnamed exports\n\n"
+                         "#### Identity evidence\n\n| Spelling | NID |\n| --- | --- |\n")
+        self.fragment("a", "# libSceExample\n\n## add Export inventory\n\n| `B` | `bbb` |\n")
+        code, _, stderr = self.run_fold("--check")
+        self.assertNotEqual(code, 0)
+        self.assertIn("docs/dev/debt/changes/a.md:3: ### Export inventory has no table row to add the row after", stderr)
+
+    def test_add_refuses_a_row_for_rows_in_two_tables_under_sub_headings(self):
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n- [Exports]({LINK}) - two unnamed exports\n\n"
+                         "#### Identity evidence\n\n| Name | NID |\n| --- | --- |\n| `A` | `aaa` |\n\n"
+                         "#### Older NIDs\n\n| Name | NID |\n| --- | --- |\n| `C` | `ccc` |\n")
+        self.fragment("a", "# libSceExample\n\n## add Export inventory\n\n| `B` | `bbb` |\n")
+        code, _, stderr = self.run_fold("--check")
+        self.assertNotEqual(code, 0)
+        self.assertIn("docs/dev/debt/changes/a.md:3: ### Export inventory has no table row before its first sub-heading "
+                      "and rows in more than one table under its sub-headings", stderr)
+
+    def test_add_puts_a_row_after_the_aligned_separator_of_a_section_table_without_rows(self):
+        self.write(DEBT, "# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| :--- | :--- |\n\n"
+                         f"### Unknown function info\n\n- [sceExampleC]({LINK}) (libSceExample) - unknown signature\n")
+        self.fragment("a", "# libSceExample\n\n## add Export inventory\n\n| `B` | `bbb` |\n")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), "# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| :--- | :--- |\n| `B` | `bbb` |\n\n"
+                                      f"### Unknown function info\n\n- [sceExampleC]({LINK}) (libSceExample) - unknown signature\n")
+
+    def test_add_puts_a_row_in_the_section_table_without_rows_not_under_a_sub_heading(self):
+        evidence = "#### Identity evidence\n\n| Name | NID |\n| --- | --- |\n| `A` | `aaa` |\n"
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n\n{evidence}")
+        self.fragment("a", "# libSceExample\n\n## add Export inventory\n\n| `B` | `bbb` |\n")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), f"# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n| `B` | `bbb` |\n\n{evidence}")
+
+    def test_add_puts_a_table_with_its_own_header_in_a_new_section(self):
+        stubs = f"# libSceExample technical debt\n\n### Silent stubs\n\n- [sceExampleA]({LINK}) (libSceExample) - returns 0\n"
+        table = "| Name | NID |\n| --- | --- |\n| `sceExampleC` | `AAAAAAAAAAA` |\n"
+        self.write(DEBT, stubs)
+        self.fragment("a", f"# libSceExample\n\n## add Export inventory\n\n{table}")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), f"{stubs}\n### Export inventory\n\n{table}")
+
+    def test_add_puts_a_table_with_its_own_header_at_the_start_of_a_list_only_section(self):
+        table = "| Spelling | NID |\n| :--- | :--- |\n| `sceExampleD` | `BBBBBBBBBBB` |\n"
+        self.fragment("a", f"# libSceExample\n\n## add Silent stubs\n\n{table}")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), BASE.replace("### Silent stubs\n\n", f"### Silent stubs\n\n{table}\n", 1))
+
+    def test_add_puts_a_table_with_its_own_header_at_the_start_of_a_section_not_under_its_sub_headings(self):
+        evidence = "#### Identity evidence\n\n| Name | NID |\n| --- | --- |\n| `A` | `aaa` |\n"
+        exports = f"- [Exports]({LINK}) - two unnamed exports\n\n{evidence}"
+        table = "| Name | NID |\n| --- | --- |\n| `B` | `bbb` |\n"
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n{exports}")
+        self.fragment("a", f"# libSceExample\n\n## add Export inventory\n\n{table}")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), f"# libSceExample technical debt\n\n### Export inventory\n\n{table}\n{exports}")
+
+    def test_add_puts_a_table_with_its_own_header_before_a_section_table_without_rows(self):
+        unknown = f"### Unknown function info\n\n- [sceExampleC]({LINK}) (libSceExample) - unknown signature\n"
+        empty = "| Name | NID |\n| --- | --- |\n"
+        table = "| Name | NID |\n| --- | --- |\n| `B` | `bbb` |\n"
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n{empty}\n{unknown}")
+        self.fragment("a", f"# libSceExample\n\n## add Export inventory\n\n{table}")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), f"# libSceExample technical debt\n\n### Export inventory\n\n{table}\n{empty}\n{unknown}")
+
+    def test_add_puts_a_table_with_any_gfm_separator_in_a_new_section(self):
+        stubs = f"# libSceExample technical debt\n\n### Silent stubs\n\n- [sceExampleA]({LINK}) (libSceExample) - returns 0\n"
+        for separator in ("--- | ---", "| --- | ---", "|:--|:--", "   | --- | --- |"):
+            with self.subTest(separator=separator):
+                table = f"| Name | NID |\n{separator}\n| `sceExampleC` | `AAAAAAAAAAA` |\n"
+                self.write(DEBT, stubs)
+                self.fragment("a", f"# libSceExample\n\n## add Export inventory\n\n{table}")
+                self.assertEqual(self.run_fold()[0], 0)
+                self.assertEqual(self.debt(), f"{stubs}\n### Export inventory\n\n{table}")
+
+    def test_add_puts_a_table_with_any_gfm_separator_at_the_start_of_a_list_only_section(self):
+        for separator in ("--- | ---", "| --- | ---", "|:--|:--", "   | --- | --- |"):
+            with self.subTest(separator=separator):
+                table = f"| Spelling | NID |\n{separator}\n| `sceExampleC` | `AAAAAAAAAAA` |\n"
+                self.write(DEBT, BASE)
+                self.fragment("a", f"# libSceExample\n\n## add Silent stubs\n\n{table}")
+                self.assertEqual(self.run_fold()[0], 0)
+                self.assertEqual(self.debt(), BASE.replace("### Silent stubs\n\n", f"### Silent stubs\n\n{table}\n", 1))
+
+    def test_add_puts_a_table_with_only_a_header_and_separator_in_a_new_section(self):
+        stubs = f"# libSceExample technical debt\n\n### Silent stubs\n\n- [sceExampleA]({LINK}) (libSceExample) - returns 0\n"
+        for empty in ("| Spelling | NID |\n| --- | --- |\n", "| Name | NID |\n| :--- | :--- |\n", "| Name | NID |\n| --- | --- |\n"):
+            with self.subTest(table=empty):
+                self.write(DEBT, stubs)
+                self.fragment("a", f"# libSceExample\n\n## add Export inventory\n\n{empty}")
+                self.assertEqual(self.run_fold()[0], 0)
+                self.assertEqual(self.debt(), f"{stubs}\n### Export inventory\n\n{empty}")
+
+    def test_add_that_makes_a_header_a_row_folds_with_other_fragments_as_alone(self):
+        debt = "# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n| `A` | `aaa` |\n"
+        header = "# libSceExample\n\n## add Export inventory\n\n| Spelling | NID |\n| --- | --- |\n"
+        row = "# libSceExample\n\n## add Export inventory\n\n| `C` | `ccc` |\n"
+        alone, together = self.fold_alone_and_together(debt, header, row)
+        self.assertEqual(together, alone)
+        self.assertEqual(together[2], "# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n"
+                                       "| `A` | `aaa` |\n| Spelling | NID |\n| `C` | `ccc` |\n| --- | --- |\n")
+
+    def test_change_that_makes_a_header_a_row_folds_with_other_fragments_as_alone(self):
+        debt = f"# libSceExample technical debt\n\n### Export inventory\n\n- [sceExampleX]({LINK}) (libSceExample) - returns 0\n| `H` | `hhh` |\n| --- | --- |\n"
+        change = "# libSceExample\n\n## change [sceExampleX]\n\n| `X` | `xxx` |\n"
+        row = "# libSceExample\n\n## add Export inventory\n\n| `N` | `nnn` |\n"
+        alone, together = self.fold_alone_and_together(debt, change, row)
+        self.assertEqual(together, alone)
+        self.assertEqual(together[2], "# libSceExample technical debt\n\n### Export inventory\n\n| `X` | `xxx` |\n| `H` | `hhh` |\n| `N` | `nnn` |\n| --- | --- |\n")
+
+    def test_remove_that_makes_a_header_a_row_folds_with_other_fragments_as_alone(self):
+        debt = (f"# libSceExample technical debt\n\n### Export inventory\n\n| `P` | `ppp` |\n- [sceExampleX]({LINK}) (libSceExample) - returns 0\n"
+                "| `H` | `hhh` |\n| --- | --- |\n")
+        remove = "# libSceExample\n\n## remove [sceExampleX]\n"
+        row = "# libSceExample\n\n## add Export inventory\n\n| `N` | `nnn` |\n"
+        alone, together = self.fold_alone_and_together(debt, remove, row)
+        self.assertEqual(together, alone)
+        self.assertEqual(together[2], "# libSceExample technical debt\n\n### Export inventory\n\n| `P` | `ppp` |\n| `H` | `hhh` |\n| `N` | `nnn` |\n| --- | --- |\n")
+
+    def test_remove_names_a_row_that_a_separator_line_follows_inside_a_table(self):
+        self.write(DEBT, "# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n"
+                         "| `A` | `aaa` |\n| `B` | `bbb` |\n| :--- | :--- |\n")
+        self.fragment("a", "# libSceExample\n\n## remove `B`\n")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), "# libSceExample technical debt\n\n### Export inventory\n\n| Name | NID |\n| --- | --- |\n"
+                                      "| `A` | `aaa` |\n| :--- | :--- |\n")
+
+    def test_add_puts_a_row_after_the_last_row_of_a_sub_heading_table_with_a_separator_line_inside(self):
+        evidence = "#### Identity evidence\n\n| Name | NID |\n| --- | --- |\n| `A` | `aaa` |\n| `H` | `hhh` |\n--- | ---\n| `C` | `ccc` |\n"
+        self.write(DEBT, f"# libSceExample technical debt\n\n### Export inventory\n\n- [Exports]({LINK}) - two unnamed exports\n\n{evidence}")
+        self.fragment("a", "# libSceExample\n\n## add Export inventory\n\n| `B` | `bbb` |\n")
+        self.assertEqual(self.run_fold()[0], 0)
+        self.assertEqual(self.debt(), f"# libSceExample technical debt\n\n### Export inventory\n\n- [Exports]({LINK}) - two unnamed exports\n\n"
+                                      f"{evidence}| `B` | `bbb` |\n")
 
     def test_add_keeps_the_blank_line_between_entries_of_a_spaced_file(self):
         self.write(DEBT, f"# libSceExample technical debt\n\n### Silent stubs\n\n- [sceExampleA]({LINK}) (libSceExample) - returns 0\n\n"
@@ -532,6 +714,19 @@ class UnitsTests(unittest.TestCase):
     def test_units_keeps_data_rows_and_skips_header_and_separator(self):
         text = "| Name | Value |\n| --- | --- |\n| x | y |\n"
         self.assertEqual(debt_fold.units(text), {3: "| x | y |"})
+
+    def test_units_skips_any_header_and_an_aligned_separator(self):
+        text = "| Spelling | Value |\n| :--- | ---: |\n| x | y |\n"
+        self.assertEqual(debt_fold.units(text), {3: "| x | y |"})
+
+    def test_units_keeps_a_separator_line_inside_a_table_as_a_row(self):
+        text = "| Name | Value |\n| --- | --- |\n| x | y |\n| :--- | :--- |\n"
+        self.assertEqual(debt_fold.units(text), {3: "| x | y |", 4: "| :--- | :--- |"})
+
+    def test_units_keeps_a_row_above_a_line_that_only_looks_like_a_separator(self):
+        for line, entries in (("- | -", {2: "- | -"}), ("    --- | ---", {})):
+            with self.subTest(line=line):
+                self.assertEqual(debt_fold.units(f"| Spelling | Value |\n{line}\n"), {1: "| Spelling | Value |", **entries})
 
     def test_units_lists_bullet_entries_by_their_line(self):
         found = debt_fold.units(BASE_TEXT)
