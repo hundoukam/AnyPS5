@@ -150,6 +150,16 @@ class DocLinkTests(unittest.TestCase):
         text = f"a\n{FENCE}\n[](int a)\n{FENCE}\nb\n"
         self.assertEqual(check_conventions.fenced_lines(text), {2, 3, 4})
 
+    def test_fenced_lines_in_list_items(self):
+        bullet = f"- step\n\n    {FENCE}\n    [](../gone.md)\n    {FENCE}\n\n  after\n"
+        self.assertEqual(check_conventions.fenced_lines(bullet), {3, 4, 5})
+        numbered = f"1. step\n\n      {FENCE}\n      [](../gone.md)\n      {FENCE}\nb\n"
+        self.assertEqual(check_conventions.fenced_lines(numbered), {3, 4, 5})
+        ended = f"- step\n\n  {FENCE}\n  code\nafter the item\n[](../gone.md)\n"
+        self.assertEqual(check_conventions.fenced_lines(ended), {3, 4})
+        self.assertEqual(check_conventions.fenced_lines(f"text\n\n    {FENCE}\n    code\n"), set())
+        self.assertEqual(check_conventions.links("docs/x.md", bullet), [])
+
     def test_untouched_doc_linking_to_a_deleted_file_is_reported(self):
         texts = {"docs/README.md": "see [gone](gone.md) and [kept](kept.md)\n", "docs/kept.md": "kept\n"}
         check = check_conventions.Check.__new__(check_conventions.Check)

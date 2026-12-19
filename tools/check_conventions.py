@@ -862,17 +862,30 @@ def utf8(data):
 
 def fenced_lines(text):
     inside = set()
-    fence = None
+    fence, content, base = None, None, 0
     for number, line in enumerate(text.split("\n"), 1):
-        if fence is None:
-            match = FENCE.match(line)
-            if match and (match.group(1)[0] == "~" or "`" not in line[match.end():]):
-                fence = match.group(1)
+        expanded = line.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        if fence is not None:
+            if not expanded.strip() or indent >= base:
                 inside.add(number)
-        else:
+                if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*\r?", expanded[base:]):
+                    fence = None
+                continue
+            fence = None
+        item = LIST_ITEM.match(expanded)
+        if item is None and content is not None and content <= indent <= content + 3:
+            item = NESTED_ITEM.match(expanded)
+        if item:
+            content = indent + len(item.group(2)) + max(1, len(item.group(3).expandtabs(4)))
+            continue
+        if expanded.strip() and content is not None and indent < content:
+            content = None
+        base = content or 0
+        match = FENCE.match(expanded[base:])
+        if match and (match.group(1)[0] == "~" or "`" not in expanded[base + match.end():]):
+            fence = match.group(1)
             inside.add(number)
-            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*\r?", line):
-                fence = None
     return inside
 
 
