@@ -680,6 +680,56 @@ void sysvHashBoundsInCodeInstructionCollector() {
     }
 }
 
+void globDatAddendInCodeInstructionCollector() {
+    const auto collect = [](const std::uint32_t type) {
+        std::vector<std::uint8_t> bytes(0x3000, 0);
+        const std::array<std::uint8_t, 7> magic{0x7f, 'E', 'L', 'F', 2, 1, 1};
+        std::copy(magic.begin(), magic.end(), bytes.begin());
+        Io::WriteU16(bytes, 16, 3);
+        Io::WriteU16(bytes, 18, 62);
+        Io::WriteU32(bytes, 20, 1);
+        Io::WriteU64(bytes, 24, 0x1000);
+        const std::array<std::uint8_t, 7> callThroughSlot{0xff, 0x15, 0xfa, 0x10, 0x00, 0x00, 0xc3};
+        std::copy(callThroughSlot.begin(), callThroughSlot.end(), bytes.begin() + 0x1000);
+        bytes[0x1010] = 0x90;
+        bytes[0x1011] = 0xc3;
+        bytes[0x1018] = 0x90;
+        bytes[0x1019] = 0xc3;
+        const std::size_t symBase = 0x2400;
+        Io::WriteU16(bytes, symBase + 24 + 6, 1);
+        Io::WriteU64(bytes, symBase + 24 + 8, 0x1010);
+        Io::WriteU64(bytes, symBase + 0x30, 0x2100);
+        Io::WriteU64(bytes, symBase + 0x38, (std::uint64_t{1} << 32) | type);
+        Io::WriteU64(bytes, symBase + 0x40, 8);
+        const std::vector<std::pair<std::uint64_t, std::uint64_t>> tags{
+            {0x61000039, 0x00}, {0x6100003f, 48}, {0x6100003b, 24},
+            {0x6100002f, 0x30}, {0x61000031, 24},
+        };
+        const std::size_t dynOffset = 0x2000;
+        for (std::size_t index = 0; index < tags.size(); ++index) {
+            Io::WriteU64(bytes, dynOffset + index * 16, tags[index].first);
+            Io::WriteU64(bytes, dynOffset + index * 16 + 8, tags[index].second);
+        }
+        const std::uint64_t dynSize = (tags.size() + 1) * 16;
+        const std::vector<Domain::ProgramHeader> headers{
+            {1, 5, 0x1000, 0x1000, 0x1000, 0x40, 0x40, 0x1000},
+            {1, 6, 0x2000, 0x2000, 0x2000, 0x1000, 0x1000, 0x1000},
+            {2, 6, dynOffset, dynOffset, dynOffset, dynSize, dynSize, 8},
+            {0x61000000, 4, symBase, 0, 0, 0x48, 0x48, 8},
+        };
+        return Relinker::CodeInstructionCollector().Collect(bytes, headers);
+    };
+    const auto contains = [](const std::vector<Domain::VirtualAddress>& instructions, const Domain::VirtualAddress address) {
+        return std::binary_search(instructions.begin(), instructions.end(), address);
+    };
+    const auto globDat = collect(6);
+    require(contains(globDat, 0x1010), "Code analysis did not follow a GLOB_DAT slot to S");
+    require(!contains(globDat, 0x1018), "Code analysis followed a GLOB_DAT slot to S+A");
+    const auto absolute = collect(1);
+    require(contains(absolute, 0x1018), "Code analysis did not follow an R_X86_64_64 slot to S+A");
+    require(!contains(absolute, 0x1010), "Code analysis followed an R_X86_64_64 slot to S");
+}
+
 void sceTableBoundsInCodeInstructionCollector() {
     auto makeImage = [](const std::vector<std::pair<std::uint64_t, std::uint64_t>>& tags, const std::uint64_t sceOffset, const std::uint64_t sceSize, const bool duplicateSce = false) {
         std::vector<std::uint8_t> bytes(0x3000, 0);
@@ -899,6 +949,7 @@ int main() {
         runtimeDirectories();
         relocationValidation();
         sysvHashBoundsInCodeInstructionCollector();
+        globDatAddendInCodeInstructionCollector();
         sceTableBoundsInCodeInstructionCollector();
         windowsToIntelKeepsSegmentAccesses();
     } catch (const std::exception& error) {
