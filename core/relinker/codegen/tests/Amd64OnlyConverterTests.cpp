@@ -1358,6 +1358,89 @@ void converterIslandInTrapPadding() {
         require(site.Offset + site.Length <= entry, "An island in the int3 padding after a jump ran into the next function");
 }
 
+void converterWindowAfterTrap() {
+    const auto converter = Codegen::MakeAmd64OnlyConverter(Codegen::Amd64OnlyTarget::Avx);
+    const auto convert = [&](const Bytes& previous) {
+        Bytes text = {0x31, 0xC0};
+        text.insert(text.end(), previous.begin(), previous.end());
+        text.insert(text.end(), {0xC5, 0xFD, 0xFE, 0xC1, 0xFF, 0xC9, 0x75, 0xFC, 0xC3});
+        Bytes file(0x300 + text.size(), 0xCC);
+        std::copy(text.begin(), text.end(), file.begin() + 0x200);
+        return converter->Convert(file, {segmentHeader(text.size())});
+    };
+    const auto sequential = convert({0x90});
+    require(sequential.Trampolines.size() == 1 && sequential.Trampolines[0].Offset == 0x202, "A window did not take the instruction that falls through into a 256-bit add");
+    for (const auto& vector : {Bytes{0xC5, 0xF9, 0xF4, 0xC1}, Bytes{0xC4, 0xE1, 0x79, 0xF1, 0xC1}, Bytes{0x62, 0xF1, 0x7D, 0x08, 0xF4, 0xC1}, Bytes{0x8F, 0xE8, 0x78, 0xCC, 0xC1, 0x00}}) {
+        const auto moved = convert(vector);
+        require(moved.Trampolines.size() == 1 && moved.Trampolines[0].Offset == 0x202, "A window did not take a VEX, EVEX or XOP instruction whose opcode byte is that of a trap or halt");
+    }
+    for (const auto& escaped : {Bytes{0x0F, 0xCC}, Bytes{0x0F, 0xCD}, Bytes{0x48, 0x0F, 0xCC}, Bytes{0x0F, 0xF4, 0xC1}, Bytes{0x66, 0x0F, 0xF4, 0xC1}, Bytes{0xF2, 0x0F, 0x38, 0xF1, 0xC1}}) {
+        const auto moved = convert(escaped);
+        require(moved.Trampolines.size() == 1 && moved.Trampolines[0].Offset == 0x202, "A window did not take a 0F-map instruction whose last opcode byte is that of a trap or halt");
+    }
+    for (const auto& trap : {Bytes{0xCC}, Bytes{0xF1}, Bytes{0xF4}, Bytes{0xCD, 0x29}, Bytes{0x2E, 0xF4}, Bytes{0x40, 0xCC}, Bytes{0xF3, 0xCC}, Bytes{0x66, 0xCD, 0x29}, Bytes{0x48, 0xCD, 0x29}}) {
+        const auto entry = static_cast<Domain::FileByteOffset>(0x202 + trap.size());
+        bool covered = false;
+        try {
+            for (const auto& site : convert(trap).Trampolines)
+                covered = covered || (site.Offset < entry && site.Offset + site.Length > entry);
+        } catch (const Codegen::CodegenException&) {
+            covered = false;
+        }
+        require(!covered, "A window covered an instruction that follows a trap or halt");
+    }
+}
+
+void converterShortTrampolineAfterTrap() {
+    const auto intel = Codegen::MakeAmd64OnlyConverter(Codegen::Amd64OnlyTarget::Intel);
+    const auto rosetta = Codegen::MakeAmd64OnlyConverter(Codegen::Amd64OnlyTarget::Rosetta, {}, false, true);
+    const auto convert = [](const auto& converter, const Bytes& site, const Bytes& trap) {
+        Bytes text = site;
+        text.insert(text.end(), trap.begin(), trap.end());
+        text.insert(text.end(), {0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3});
+        Bytes file(0x300 + text.size(), 0xCC);
+        std::copy(text.begin(), text.end(), file.begin() + 0x200);
+        return converter->Convert(file, {segmentHeader(text.size())});
+    };
+    const Bytes rdpru = {0x0F, 0x01, 0xFD};
+    const Bytes cpuid = {0x0F, 0xA2};
+    for (const auto& trap : {Bytes{0xCC}, Bytes{0xF1}, Bytes{0xF4}}) {
+        const auto entry = static_cast<Domain::FileByteOffset>(0x200 + rdpru.size() + trap.size());
+        require(failureOffset([&] { (void)convert(intel, rdpru, trap); }, "A short RDPRU moved the instruction after a trap or halt") == entry, "A short RDPRU did not stop at the instruction after a trap or halt");
+    }
+    for (const auto& trap : {Bytes{0xF4}, Bytes{0xCD, 0x29}, Bytes{0x2E, 0xF4}, Bytes{0x40, 0xCC}, Bytes{0xCC, 0x90}, Bytes{0xF4, 0xCC}}) {
+        const auto kept = convert(rosetta, cpuid, trap);
+        require(kept.KeptCount == 1 && kept.Trampolines.empty(), "A short CPUID moved the instruction after a trap or halt");
+    }
+    for (const auto& moved : {convert(intel, rdpru, {0xCD, 0x29}), convert(intel, rdpru, {0xF4, 0xCC}), convert(rosetta, cpuid, {0x66, 0xCD, 0x29})})
+        require(moved.KeptCount == 0 && moved.Trampolines.size() == 1 && moved.Trampolines[0].Length == 5, "A short AMD-only instruction did not move a trap or its int3 padding that completes its jump");
+    for (const auto& escaped : {Bytes{0x0F, 0xCC}, Bytes{0x0F, 0xCD}}) {
+        const auto moved = convert(rosetta, cpuid, escaped);
+        require(moved.KeptCount == 0 && moved.Trampolines.size() == 1 && moved.Trampolines[0].Length == 5, "A short CPUID did not move the instruction after a 0F-map instruction whose last opcode byte is that of a trap");
+    }
+}
+
+void converterLongPaddingAfterTrap() {
+    const auto rosetta = Codegen::MakeAmd64OnlyConverter(Codegen::Amd64OnlyTarget::Rosetta);
+    const auto convert = [&](const Bytes& lead) {
+        Bytes text = lead;
+        text.insert(text.end(), 640, 0x90);
+        text.insert(text.end(), {0xC5, 0xFC, 0x11, 0x07, 0xEB, 0xFE});
+        Bytes file(0x300 + text.size(), 0xCC);
+        std::copy(text.begin(), text.end(), file.begin() + 0x200);
+        return rosetta->Convert(file, {segmentHeader(text.size())});
+    };
+    for (const auto& trap : {Bytes{0x31, 0xC0, 0xCC}, Bytes{0xF1}, Bytes{0xF4}, Bytes{0xCD, 0x29}, Bytes{0x2E, 0xF4}})
+        requireFailure([&] { (void)convert(trap); }, "A short wide store after a trap or halt and more than 512 bytes of NOP padding was not treated as a potential entry");
+    for (const auto& trap : {Bytes{0xF4, 0x0F, 0x01, 0xFA}, Bytes{0x31, 0xC0, 0xCC, 0x0F, 0x01, 0xFA}, Bytes{0xCD, 0x29, 0x2E, 0x2E, 0x2E, 0x2E, 0x2E, 0x0F, 0x01, 0xFA}})
+        requireFailure([&] { (void)convert(trap); }, "A short wide store after a trap or halt, MONITORX rewritten to NOP padding and more than 512 bytes of NOP padding was not treated as a potential entry");
+    for (const auto& escaped : {Bytes{0x0F, 0xF4, 0xC1}, Bytes{0x0F, 0xCD}, Bytes{0x0F, 0xCD, 0x0F, 0x01, 0xFA}}) {
+        const auto moved = convert(escaped);
+        require(moved.Trampolines.size() == 1 && moved.Trampolines[0].Offset == 0x200 + escaped.size() + 639 && moved.Trampolines[0].Length == 5,
+            "A short wide store after a 0F-map instruction whose last opcode byte is that of a trap or halt and more than 512 bytes of NOP padding did not relocate backward");
+    }
+}
+
 void converterIslandAfterTargetedReturn() {
     const auto converter = Codegen::MakeAmd64OnlyConverter(Codegen::Amd64OnlyTarget::Rosetta, {}, true);
     const auto convert = [&](bool entryIntoPadding, bool regularIsland = false) {
@@ -3397,6 +3480,9 @@ int main() {
         converterWideStoreIslandAcrossInt64Max();
         converterIslandIndirectEntries();
         converterIslandInTrapPadding();
+        converterWindowAfterTrap();
+        converterShortTrampolineAfterTrap();
+        converterLongPaddingAfterTrap();
         converterIslandAfterTargetedReturn();
         converterClaimedFollower();
         converterJumpTableTargets();

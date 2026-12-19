@@ -59,6 +59,10 @@ struct SegmentAnalysis {
     std::set<std::size_t> CodeRunBreaks;
 };
 
+bool _int3(const std::span<const std::uint8_t> bytes) {
+    return bytes.size() == 1 && bytes[0] == X64OpcodeConstants::OneByteInt3;
+}
+
 bool _blocksFollowingInfo(const DecodedInstructionInfo& info) {
     return info.FlowKind != ControlFlowKind::Sequential && info.FlowKind != ControlFlowKind::ConditionalBranch;
 }
@@ -71,6 +75,15 @@ bool _paddingInfo(const std::span<const std::uint8_t> seg, const std::size_t off
     const auto prefixes = seg.subspan(offset, info.OpcodeOffset);
     return (info.RexPrefix & X64OpcodeConstants::RexBBit) == 0 &&
            std::find(prefixes.begin(), prefixes.end(), X64OpcodeConstants::PrefixRep) == prefixes.end();
+}
+
+bool _trapOrHalt(const std::span<const std::uint8_t> seg, const std::size_t offset, const DecodedInstructionInfo& info) {
+    const auto opcode = seg[offset + info.OpcodeOffset];
+    return opcode == X64OpcodeConstants::OneByteInt3 || opcode == X64OpcodeConstants::OneByteInt || opcode == X64OpcodeConstants::OneByteInt1 || opcode == X64OpcodeConstants::OneByteHlt;
+}
+
+bool _mayBeEnteredAfter(const std::span<const std::uint8_t> seg, const std::size_t offset, const DecodedInstructionInfo& info) {
+    return _blocksFollowingInfo(info) || _trapOrHalt(seg, offset, info);
 }
 
 struct Placement {
@@ -171,11 +184,6 @@ private:
         return hit != _branchTargets.end() && *hit < end;
     }
 
-    [[nodiscard]] bool _int3(const std::size_t index) const {
-        const auto bytes = _bytes(index);
-        return bytes.size() == 1 && bytes[0] == X64OpcodeConstants::OneByteInt3;
-    }
-
     [[nodiscard]] bool _padding(const std::size_t index) const {
         if (_movableNops.contains(index))
             return false;
@@ -226,7 +234,7 @@ private:
                 }
                 if (info.Length == 0 || pos + info.Length > cursor)
                     return true;
-                if (_blocksFollowingInfo(info))
+                if (_mayBeEnteredAfter(_seg, pos, info))
                     return true;
                 if (!_paddingInfo(_seg, pos, info))
                     allPadding = false;
@@ -243,7 +251,7 @@ private:
         for (auto previous = index; previous > 0; --previous) {
             if (_end(previous - 1) != _address(previous))
                 return _mayBeEnteredAtBoundary(previous);
-            if (_blocksFollowing(previous - 1))
+            if (_mayBeEnteredAfter(_seg, static_cast<std::size_t>(_matches[previous - 1].Offset), _info(previous - 1)))
                 return true;
             if (!_padding(previous - 1))
                 return false;
@@ -255,7 +263,7 @@ private:
         if (_entered(_address(first), _end(last)))
             return true;
         for (auto index = first + 1; index <= last; ++index) {
-            if (!_int3(index) && _mayBeEntered(index))
+            if (!_int3(_bytes(index)) && _mayBeEntered(index))
                 return true;
         }
         return false;
@@ -368,7 +376,7 @@ private:
     [[nodiscard]] std::optional<Placement> _returnPaddingAt(const std::size_t index, const std::size_t start) {
         using Amd64OnlySubstitutionTable::kJmpRel32;
         if (start == 0 || start + kJmpRel32.Size >= _matches.size() ||
-            _info(start - 1).FlowKind != ControlFlowKind::Return || !_int3(start) ||
+            _info(start - 1).FlowKind != ControlFlowKind::Return || !_int3(_bytes(start)) ||
             _end(start - 1) != _address(start))
             return std::nullopt;
 
@@ -385,7 +393,7 @@ private:
         Placement placement;
         for (std::size_t byte = 0; byte < kJmpRel32.Size; ++byte) {
             const auto padding = first + byte;
-            if (!_int3(padding) || !_movable(padding, true) || _address(padding) != island + byte)
+            if (!_int3(_bytes(padding)) || !_movable(padding, true) || _address(padding) != island + byte)
                 return std::nullopt;
             placement.Claimed.push_back(padding);
         }
@@ -561,7 +569,7 @@ SegmentAnalysis Amd64OnlyConverter::_analyzeTrampolineSegment(
                 }
                 analysis.LocalMatches.push_back({off, info.Length});
             }
-            if (_blocksFollowingInfo(info))
+            if (_mayBeEnteredAfter(seg, off, info))
                 mayBeEntered = true;
             else if (!_paddingInfo(seg, off, info))
                 mayBeEntered = false;
@@ -874,6 +882,7 @@ void Amd64OnlyConverter::_convertSegment(
                         throw CodegenException("AMD-only instruction too short for a jump and not followed by an instruction", fileOffset);
                     std::vector<std::span<const std::uint8_t>> sequence{std::span<const std::uint8_t>(seg.data() + match.Offset, match.Length)};
                     std::size_t trailingBytes = 0;
+                    bool afterTrap = false;
                     for (auto next = item.Index + 1; siteLength < Amd64OnlySubstitutionTable::kJmpRel32.Size; ++next) {
                         if (next >= matches.size() || matches[next].Offset != match.Offset + siteLength)
                             throw CodegenException("AMD-only instruction too short for a jump and not followed by an instruction", fileOffset);
@@ -887,10 +896,11 @@ void Amd64OnlyConverter::_convertSegment(
                         if (amdOnly && trailingBytes == 0 && !keepSegment) {
                             sequence.push_back(bytes);
                             taken.push_back(next);
-                        } else if (amdOnly || info.FlowKind != ControlFlowKind::Sequential || info.HasBranchTarget || keepSegment) {
+                        } else if ((afterTrap && !_int3(bytes)) || amdOnly || info.FlowKind != ControlFlowKind::Sequential || info.HasBranchTarget || keepSegment) {
                             throw CodegenException("AMD-only instruction too short for a jump is followed by an instruction that cannot move", ph.Offset + following.Offset);
                         } else {
                             trailingBytes += following.Length;
+                            afterTrap = _trapOrHalt(bytes, 0, info);
                         }
                         siteLength += following.Length;
                     }
