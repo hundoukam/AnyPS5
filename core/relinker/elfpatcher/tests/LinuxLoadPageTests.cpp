@@ -95,7 +95,8 @@ std::map<std::uint64_t, std::uint8_t> MapLikeLinux(const Bytes& output, const bo
             memory[address] = offset < output.size() ? output[offset] : 0;
         }
         if (load.MemorySize > load.FileSize) {
-            const auto zeroStart = load.FileSize == 0 && clearsEmptyLoadPage ? load.MappedAddress - prefix : fileEnd;
+            const auto zeroStart = load.FileSize == 0 && clearsEmptyLoadPage ? load.MappedAddress - prefix
+                : load.FileSize != 0 && (load.Flags & 2) == 0 ? filePageEnd : fileEnd;
             const auto memoryPageEnd = (load.MappedAddress + load.MemorySize + kPage - 1) & ~(kPage - 1);
             for (auto address = zeroStart; address < memoryPageEnd; ++address)
                 memory[address] = 0;
@@ -186,6 +187,112 @@ void ZeroFileBytesStayInPlace() {
     const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
     RequireImage(output, source, headers, "zero bytes below the next segment");
     Require(OutputOffset(output, 0x2c20) == 0x2c20, "a segment whose page already reads right was moved");
+}
+
+void ReadOnlyZeroFillAfterFileBytes() {
+    for (const std::uint32_t flags : {4u, 5u}) {
+        auto source = Fixture(0x3000);
+        std::fill(source.begin() + 0x1000, source.begin() + 0x1740, std::uint8_t{0xAA});
+        std::fill(source.begin() + 0x1740, source.begin() + 0x2000, std::uint8_t{0x5A});
+        const std::vector<Domain::ProgramHeader> headers{
+            Load(0x400, 0x400, 0x10, 0x10, 5),
+            Load(0x1000, 0x1000, 0x740, 0x1800, flags),
+        };
+        const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+        RequireImage(output, source, headers, "zero fill after the file bytes of a read-only segment");
+    }
+}
+
+void ReadOnlyZeroFillFromAPageBoundaryStaysInPlace() {
+    auto source = Fixture(0x3000);
+    std::fill(source.begin() + 0x1000, source.begin() + 0x2000, std::uint8_t{0xAA});
+    std::fill(source.begin() + 0x2000, source.begin() + 0x3000, std::uint8_t{0x5A});
+    const std::vector<Domain::ProgramHeader> headers{
+        Load(0x400, 0x400, 0x10, 0x10, 5),
+        Load(0x1000, 0x1000, 0x1000, 0x2000, 4),
+    };
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    RequireImage(output, source, headers, "read-only zero fill from a page boundary");
+    Require(OutputOffset(output, 0x1000) == 0x1000, "a read-only segment whose zero fill starts at a page boundary was moved");
+}
+
+void ReadOnlyZeroFillOverZeroFileBytesStaysInPlace() {
+    auto source = Fixture(0x3000);
+    std::fill(source.begin() + 0x1000, source.begin() + 0x1740, std::uint8_t{0xAA});
+    std::fill(source.begin() + 0x2000, source.begin() + 0x2100, std::uint8_t{0x5A});
+    const std::vector<Domain::ProgramHeader> headers{
+        Load(0x400, 0x400, 0x10, 0x10, 5),
+        Load(0x1000, 0x1000, 0x740, 0x1000, 5),
+        Load(0x2000, 0x2000, 0x100, 0x100, 6),
+    };
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    RequireImage(output, source, headers, "read-only zero fill over zero file bytes");
+    Require(OutputOffset(output, 0x1000) == 0x1000, "a read-only segment whose zero fill already reads zero was moved");
+}
+
+void ZeroFillOfALoadWithoutFlagsStaysInPlace() {
+    auto source = Fixture(0x3000);
+    std::fill(source.begin() + 0x1000, source.begin() + 0x1740, std::uint8_t{0xAA});
+    std::fill(source.begin() + 0x1740, source.begin() + 0x2000, std::uint8_t{0x5A});
+    const std::vector<Domain::ProgramHeader> headers{
+        Load(0x400, 0x400, 0x10, 0x10, 5),
+        Load(0x1000, 0x1000, 0x740, 0x1800, 0),
+    };
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    RequireImage(output, source, headers, "zero fill of a segment without flags");
+    Require(OutputOffset(output, 0x1000) == 0x1000, "a segment the output maps writable was moved for its zero fill");
+}
+
+void ReadOnlyZeroFillPastTheInputFile() {
+    auto source = Fixture(0x2740);
+    std::fill(source.begin() + 0x2000, source.begin() + 0x2740, std::uint8_t{0xAA});
+    const std::vector<Domain::ProgramHeader> headers{
+        Load(0x400, 0x400, 0x10, 0x10, 5),
+        Load(0x2000, 0x2000, 0x740, 0x1000, 4),
+    };
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    RequireImage(output, source, headers, "read-only zero fill past the end of the input file");
+}
+
+void MovedReadOnlyZeroFillOverZeroFileBytes() {
+    auto source = Fixture(0x3000);
+    std::fill(source.begin() + 0x1100, source.begin() + 0x1840, std::uint8_t{0xAA});
+    const std::vector<Domain::ProgramHeader> headers{
+        Load(0x400, 0x400, 0x10, 0x10, 5),
+        Load(0x1100, 0x1000, 0x740, 0x1000, 4),
+    };
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    RequireImage(output, source, headers, "moved read-only zero fill over zero file bytes");
+}
+
+void ReadOnlyZeroFillOverTheProgramHeaderTable() {
+    auto source = Fixture(0x3000);
+    Write<std::uint64_t>(source, 32, 0x1800);
+    Write<std::uint16_t>(source, 56, 16);
+    std::fill(source.begin() + 0x1000, source.begin() + 0x1740, std::uint8_t{0xAA});
+    const std::vector<Domain::ProgramHeader> headers{
+        Load(0x400, 0x400, 0x10, 0x10, 5),
+        Load(0x1000, 0x1000, 0x740, 0x1000, 4),
+    };
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    Require(Read<std::uint64_t>(output, 32) == 0x1800, "the program header table was moved");
+    RequireImage(output, source, headers, "read-only zero fill over the program header table");
+}
+
+void ReadOnlyZeroFillOverTheElfHeader() {
+    auto source = Fixture(0x3000);
+    const std::vector<Domain::ProgramHeader> headers{
+        Load(0x400, 0x400, 0x10, 0x10, 5),
+        Load(0, 0x3000, 0x3a, 0x100, 4),
+    };
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    for (const bool clearsEmptyLoadPage : {false, true}) {
+        const auto memory = MapLikeLinux(output, clearsEmptyLoadPage);
+        for (std::uint64_t address = 0x303a; address < 0x3100; ++address) {
+            const auto found = memory.find(address);
+            Require(found != memory.end() && found->second == 0, "read-only zero fill over the ELF header reads the rewritten header");
+        }
+    }
 }
 
 void EmptyLoadInsideSharedPagePreservesAlignment() {
@@ -578,6 +685,14 @@ int main() {
         ZeroFillBelowASegmentWithoutFileBytes();
         IncongruentSegmentWithoutFileBytes();
         ZeroPageBelowASegmentWithoutFileBytesStaysInPlace();
+        ReadOnlyZeroFillAfterFileBytes();
+        ReadOnlyZeroFillFromAPageBoundaryStaysInPlace();
+        ReadOnlyZeroFillOverZeroFileBytesStaysInPlace();
+        ZeroFillOfALoadWithoutFlagsStaysInPlace();
+        ReadOnlyZeroFillPastTheInputFile();
+        MovedReadOnlyZeroFillOverZeroFileBytes();
+        ReadOnlyZeroFillOverTheProgramHeaderTable();
+        ReadOnlyZeroFillOverTheElfHeader();
         EmptyLoadInsideSharedPagePreservesAlignment();
         EmptyLoadInsideABssPage();
         EmptyIncongruentLoad();

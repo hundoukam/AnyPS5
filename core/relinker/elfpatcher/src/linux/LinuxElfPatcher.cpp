@@ -183,7 +183,11 @@ std::uint64_t RelocationWidth(const std::vector<std::uint8_t>& relocations, cons
     return type == R_X86_64_PC32 || type == R_X86_64_32 ? 4 : 8;
 }
 
-std::uint64_t SeparateSharedLoadPages(std::vector<std::uint8_t>& buf, std::vector<Domain::ProgramHeader>& headers) {
+std::uint64_t SeparateSharedLoadPages(std::vector<std::uint8_t>& buf, std::vector<Domain::ProgramHeader>& headers, const std::uint64_t writtenLaterFrom, const std::uint64_t tableOffset, const std::uint64_t tableEnd) {
+    const auto keepsZeroBytes = [&buf, writtenLaterFrom, tableOffset, tableEnd](const std::uint64_t from, const std::uint64_t to) {
+        return from >= kElfHeaderSize && to <= writtenLaterFrom && (to <= tableOffset || from >= tableEnd)
+            && std::all_of(buf.begin() + static_cast<std::ptrdiff_t>(from), buf.begin() + static_cast<std::ptrdiff_t>(to), [](const std::uint8_t byte) { return byte == 0; });
+    };
     std::vector<std::size_t> loads;
     for (std::size_t index = 0; index < headers.size(); ++index) {
         if (headers[index].Type == PT_LOAD && headers[index].MemorySize != 0) {
@@ -238,6 +242,9 @@ std::uint64_t SeparateSharedLoadPages(std::vector<std::uint8_t>& buf, std::vecto
         const auto prefix = load.MappedAddress % kDefaultLoadAlignment;
         const bool congruent = load.Offset % kDefaultLoadAlignment == prefix;
         const bool alignmentCongruent = load.Alignment <= 1 || load.Offset % load.Alignment == load.MappedAddress % load.Alignment;
+        const auto filePageEnd = Io::AlignUp64(prefix + load.FileSize, kDefaultLoadAlignment) - prefix;
+        const bool readOnlyZeroFill = load.Flags != 0 && (load.Flags & PF_W) == 0 && load.FileSize != 0 && load.MemorySize > load.FileSize && filePageEnd > load.FileSize;
+        const bool zeroFillReadsFileBytes = readOnlyZeroFill && !keepsZeroBytes(load.Offset + load.FileSize, load.Offset + std::min(load.MemorySize, filePageEnd));
         if (load.FileSize == 0 && prefix == 0) {
             if (!alignmentCongruent) {
                 if (load.Alignment > kDefaultLoadAlignment && (load.Alignment & (load.Alignment - 1)) == 0)
@@ -246,7 +253,7 @@ std::uint64_t SeparateSharedLoadPages(std::vector<std::uint8_t>& buf, std::vecto
             }
             continue;
         }
-        if (congruent && prefix == 0 && alignmentCongruent)
+        if (congruent && prefix == 0 && alignmentCongruent && !zeroFillReadsFileBytes)
             continue;
         const auto pageStart = load.MappedAddress - prefix;
         std::vector<std::uint8_t> image(static_cast<std::size_t>(prefix), 0);
@@ -261,7 +268,7 @@ std::uint64_t SeparateSharedLoadPages(std::vector<std::uint8_t>& buf, std::vecto
             }
         }
         const auto mapped = load.Offset - prefix;
-        bool differs = !congruent || !alignmentCongruent;
+        bool differs = !congruent || !alignmentCongruent || zeroFillReadsFileBytes;
         for (std::size_t index = 0; index < image.size() && !differs; ++index)
             differs = covered[index] && (buf[static_cast<std::size_t>(mapped) + index] != image[index] || (load.FileSize == 0 && image[index] != 0));
         if (!differs)
@@ -269,7 +276,8 @@ std::uint64_t SeparateSharedLoadPages(std::vector<std::uint8_t>& buf, std::vecto
         Io::AlignBuffer(buf, static_cast<std::size_t>(kDefaultLoadAlignment));
         buf.insert(buf.end(), image.begin(), image.end());
         const auto offset = static_cast<std::uint64_t>(buf.size());
-        const auto fileSize = load.FileSize == 0 ? std::min(load.MemorySize, kDefaultLoadAlignment - prefix) : load.FileSize;
+        const auto fileSize = load.FileSize == 0 ? std::min(load.MemorySize, kDefaultLoadAlignment - prefix)
+            : readOnlyZeroFill ? std::min(load.MemorySize, filePageEnd) : load.FileSize;
         buf.resize(static_cast<std::size_t>(offset + fileSize));
         std::copy_n(buf.begin() + static_cast<std::ptrdiff_t>(load.Offset), static_cast<std::size_t>(load.FileSize), buf.begin() + static_cast<std::ptrdiff_t>(offset));
         load.Offset = offset;
@@ -894,7 +902,7 @@ std::vector<std::uint8_t> LinuxElfPatcher::Patch(
         for (const auto& header : headers)
             if (header.Type == PT_LOAD)
                 RequireBaseAlignment(*_fixedBase, header.Alignment);
-    const auto movedLoadAlignment = SeparateSharedLoadPages(buf, headers);
+    const auto movedLoadAlignment = SeparateSharedLoadPages(buf, headers, extraBlockOff, tableOff, tableOff + static_cast<std::uint64_t>(tableSlots) * phEntSize);
 
     std::optional<Domain::ProgramHeader> pageZeroAlias;
     if (pageZeroLoadRequested) {
